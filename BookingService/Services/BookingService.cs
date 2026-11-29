@@ -2,6 +2,7 @@ using BookingService.Configuration;
 using BookingService.Dto.Response;
 using BookingService.Entities;
 using BookingService.Exceptions;
+using BookingService.Helpers;
 using BookingService.Infrastructure.Data;
 using BookingService.Infrastructure.Messaging;
 using BookingService.Infrastructure.Messaging.Contracts;
@@ -27,6 +28,8 @@ public class BookingService
 
     // [Task 10] Опциональная зависимость — существующие тесты создают сервис без неё
     private readonly IMemoryCache? _cache;
+
+    private const int DB_CONCURRENCY_TRIES_COUNT = 10;
 
     public BookingService(
         BookingRepository repository,
@@ -86,6 +89,8 @@ public class BookingService
         var booking = await _repository.FindByIdAsync(id)
             ?? throw new BusinessException($"Бронирование с указанным id: '{id}' не найдено.");
 
+        var statusChangedCommand = StatusChangedEventHelper.CreateEvent(booking, _dateTimeProvider.UtcNow());
+
         var currentDate = DateOnly.FromDateTime(_dateTimeProvider.UtcNow().UtcDateTime);
         booking.Cancel(currentDate);
 
@@ -100,6 +105,9 @@ public class BookingService
             };
 
             await _publisher.PublishCancelBookingJob(command);
+
+            statusChangedCommand.NewStatus = booking.Status;
+            await _publisher.PublishStatusChanged(statusChangedCommand);
         }
 
         _logger.LogInformation("Инициирована отмена бронирования с ID: {Id}, новый статус: {Status}",
@@ -143,10 +151,30 @@ public class BookingService
             return;
         }
 
+        if (booking.Status == BookingStatus.CancellationPending)
+        {
+            _logger.LogWarning("Бронирование: id={Id}, статус={Status} ожидает отмены, подтвердить не получится",
+                booking.Id, booking.Status);
+            return;
+        }
+
         _logger.LogInformation("Найдено бронирование: id={Id}, статус={Status}. Подтверждаем...",
             booking.Id, booking.Status);
 
+        var bookingStatusChangedEvent = StatusChangedEventHelper.CreateEvent(booking, _dateTimeProvider.UtcNow());
+
         booking.Confirm();
+
+        var saveResultStatus = await ConfirmWithConcurrencyRetryAsync(booking);
+        if (saveResultStatus == BookingStatus.CancellationPending)
+        {
+            _logger.LogWarning("Бронирование с id={BookingId} уже было отменено, невозможно подтвердить", booking.Id);
+            return;
+        }
+
+        bookingStatusChangedEvent.NewStatus = saveResultStatus;
+
+        await _publisher.PublishStatusChanged(bookingStatusChangedEvent);
 
         _logger.LogInformation("Бронирование успешно подтверждено: id={Id}, новый статус={Status}",
             booking.Id, booking.Status);
@@ -170,24 +198,88 @@ public class BookingService
         _logger.LogInformation("Найдено бронирование: id={Id}, статус={Status}. Отменяем...",
             booking.Id, booking.Status);
 
+        var bookingStatusChangedEvent = StatusChangedEventHelper.CreateEvent(booking, _dateTimeProvider.UtcNow());
+
         var currentDate = DateOnly.FromDateTime(_dateTimeProvider.UtcNow().UtcDateTime);
         booking.Cancel(currentDate);
         await _repository.SaveAsync(booking);
+
+        bookingStatusChangedEvent.NewStatus = booking.Status;
+        await _publisher.PublishStatusChanged(bookingStatusChangedEvent);
 
         _logger.LogInformation("Бронирование успешно отменено: id={Id}, новый статус={Status}",
             booking.Id, booking.Status);
     }
 
-    // TODO: Task 01 — откат отмены бронирования (компенсирующая транзакция)
-    public Task HandleCancellationError(Guid requestId) => throw new NotImplementedException();
+    public async Task HandleCancellationError(Guid requestId)
+    {
+        _logger.LogInformation("Получено событие CancellationError: requestId={RequestId}", requestId);
+        var booking = await _repository.FindByCatalogRequestIdAsync(requestId);
+        if (booking is null)
+        {
+            _logger.LogWarning("Бронирование не найдено по requestId: {RequestId}. Событие проигнорировано.", requestId);
+            return;
+        }
 
-    /// <summary>Устаревший метод-заглушка — используйте HandleCancellationError</summary>
-    public Task HandleError(Guid requestId) => HandleCancellationError(requestId);
+        var 
+
+        _logger.LogInformation("Найдено бронирование: id={Id}, статус={Status}. Откатываем отмену...",
+            booking.Id, booking.Status);
+
+        booking.RollbackCancellation();
+        await _repository.SaveAsync(booking);
+
+        command.NewStatus = booking.Status;
+        await _publisher.PublishStatusChanged(command);
+
+        _logger.LogInformation("Откат отмены бронирования успешно завершен: id={Id}, новый статус={Status}",
+            booking.Id, booking.Status);
+    }
+
+    /// <summary>
+    /// Обработка DbUpdateConcurrencyException, повтор операции с перезагрузкой сущности
+    /// </summary>
+    /// <param name="booking"></param>
+    /// <returns></returns>
+    private async Task<BookingStatus> ConfirmWithConcurrencyRetryAsync(Booking booking)
+    {
+        bool saveFailed = false;
+        int tryCount = 0;
+
+        do
+        {
+            try
+            {
+                await _repository.SaveAsync(booking);
+                saveFailed = false;
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                if (tryCount == DB_CONCURRENCY_TRIES_COUNT)
+                    throw new BusinessException($"Исчерпано количество попыток обработки DbUpdateConcurrencyException при сохранении бронирования id={booking.Id}");
+
+                saveFailed = true;
+                tryCount++;
+
+                await ex.Entries.Single().ReloadAsync();
+
+                if (booking.Status == BookingStatus.CancellationPending)
+                {
+                    _logger.LogWarning("Бронирование с id={BookingId} уже было отменено, невозможно подтвердить", booking.Id);
+                    return booking.Status;
+                }
+
+                booking.Confirm();
+            }
+
+        } while (saveFailed);
+
+        return booking.Status;
+    }
 
     // TODO: Task 02 — реализовать агрегирующий запрос статистики бронирований
-    public Task<StatisticsResponse> GetStatistics() => throw new NotImplementedException();
+    public Task<StatisticsResponse> GetStatistics() => _repository.GetStatisticsAsync();
 
-    // TODO: Task 04 — возвращать историю изменений статусов для указанного бронирования
-    public Task<List<Entities.BookingStatusHistory>> GetBookingHistory(long bookingId)
-        => throw new NotImplementedException();
+    public async Task<List<Entities.BookingStatusHistory>> GetBookingHistory(long bookingId)
+        => await _repository.GetBookingHistoryAsync(bookingId);
 }
