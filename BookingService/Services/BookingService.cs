@@ -6,6 +6,7 @@ using BookingService.Infrastructure.Data;
 using BookingService.Infrastructure.Messaging;
 using BookingService.Infrastructure.Messaging.Contracts;
 using BookingService.Infrastructure.Notifications;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace BookingService.Services;
@@ -154,6 +155,13 @@ public class BookingService
         _logger.LogInformation("Найдено бронирование: id={Id}, статус={Status}. Подтверждаем...",
             booking.Id, booking.Status);
 
+        var command = new BookingStatusChangedEventRequest
+        {
+            BookingId = booking.Id,
+            OldStatus = booking.Status,
+            ChangedAt = _dateTimeProvider.UtcNow()
+        };
+
         booking.Confirm();
 
         var saveResult = await ConfirmWithConcurrencyRetryAsync(booking);
@@ -162,6 +170,10 @@ public class BookingService
             _logger.LogWarning("Бронирование с id={BookingId} уже было отменено, невозможно подтвердить", booking.Id);
             return;
         }
+
+        command.NewStatus = booking.Status;
+
+        await _publisher.PublishStatusChanged(command);
 
         _logger.LogInformation("Бронирование успешно подтверждено: id={Id}, новый статус={Status}",
             booking.Id, booking.Status);
@@ -185,9 +197,19 @@ public class BookingService
         _logger.LogInformation("Найдено бронирование: id={Id}, статус={Status}. Отменяем...",
             booking.Id, booking.Status);
 
+        var command = new BookingStatusChangedEventRequest
+        {
+            BookingId = booking.Id,
+            OldStatus = booking.Status,
+            ChangedAt = _dateTimeProvider.UtcNow()
+        };
+
         var currentDate = DateOnly.FromDateTime(_dateTimeProvider.UtcNow().UtcDateTime);
         booking.Cancel(currentDate);
         await _repository.SaveAsync(booking);
+
+        command.NewStatus = booking.Status;
+        await _publisher.PublishStatusChanged(command);
 
         _logger.LogInformation("Бронирование успешно отменено: id={Id}, новый статус={Status}",
             booking.Id, booking.Status);
