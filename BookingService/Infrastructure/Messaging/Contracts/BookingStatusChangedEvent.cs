@@ -2,7 +2,7 @@
 
 namespace BookingService.Infrastructure.Messaging.Contracts
 {
-    public class BookingStatusChangedEventRequest
+    public class BookingStatusChangedEvent
     {
         public long BookingId { get; set; }
 

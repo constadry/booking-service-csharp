@@ -2,6 +2,7 @@ using BookingService.Configuration;
 using BookingService.Dto.Response;
 using BookingService.Entities;
 using BookingService.Exceptions;
+using BookingService.Helpers;
 using BookingService.Infrastructure.Data;
 using BookingService.Infrastructure.Messaging;
 using BookingService.Infrastructure.Messaging.Contracts;
@@ -88,6 +89,8 @@ public class BookingService
         var booking = await _repository.FindByIdAsync(id)
             ?? throw new BusinessException($"Бронирование с указанным id: '{id}' не найдено.");
 
+        var statusChangedCommand = StatusChangedEventHelper.CreateEvent(booking, _dateTimeProvider.UtcNow());
+
         var currentDate = DateOnly.FromDateTime(_dateTimeProvider.UtcNow().UtcDateTime);
         booking.Cancel(currentDate);
 
@@ -102,6 +105,9 @@ public class BookingService
             };
 
             await _publisher.PublishCancelBookingJob(command);
+
+            statusChangedCommand.NewStatus = booking.Status;
+            await _publisher.PublishStatusChanged(statusChangedCommand);
         }
 
         _logger.LogInformation("Инициирована отмена бронирования с ID: {Id}, новый статус: {Status}",
@@ -155,25 +161,20 @@ public class BookingService
         _logger.LogInformation("Найдено бронирование: id={Id}, статус={Status}. Подтверждаем...",
             booking.Id, booking.Status);
 
-        var command = new BookingStatusChangedEventRequest
-        {
-            BookingId = booking.Id,
-            OldStatus = booking.Status,
-            ChangedAt = _dateTimeProvider.UtcNow()
-        };
+        var bookingStatusChangedEvent = StatusChangedEventHelper.CreateEvent(booking, _dateTimeProvider.UtcNow());
 
         booking.Confirm();
 
-        var saveResult = await ConfirmWithConcurrencyRetryAsync(booking);
-        if (!saveResult)
+        var saveResultStatus = await ConfirmWithConcurrencyRetryAsync(booking);
+        if (saveResultStatus == BookingStatus.CancellationPending)
         {
             _logger.LogWarning("Бронирование с id={BookingId} уже было отменено, невозможно подтвердить", booking.Id);
             return;
         }
 
-        command.NewStatus = booking.Status;
+        bookingStatusChangedEvent.NewStatus = saveResultStatus;
 
-        await _publisher.PublishStatusChanged(command);
+        await _publisher.PublishStatusChanged(bookingStatusChangedEvent);
 
         _logger.LogInformation("Бронирование успешно подтверждено: id={Id}, новый статус={Status}",
             booking.Id, booking.Status);
@@ -197,19 +198,14 @@ public class BookingService
         _logger.LogInformation("Найдено бронирование: id={Id}, статус={Status}. Отменяем...",
             booking.Id, booking.Status);
 
-        var command = new BookingStatusChangedEventRequest
-        {
-            BookingId = booking.Id,
-            OldStatus = booking.Status,
-            ChangedAt = _dateTimeProvider.UtcNow()
-        };
+        var bookingStatusChangedEvent = StatusChangedEventHelper.CreateEvent(booking, _dateTimeProvider.UtcNow());
 
         var currentDate = DateOnly.FromDateTime(_dateTimeProvider.UtcNow().UtcDateTime);
         booking.Cancel(currentDate);
         await _repository.SaveAsync(booking);
 
-        command.NewStatus = booking.Status;
-        await _publisher.PublishStatusChanged(command);
+        bookingStatusChangedEvent.NewStatus = booking.Status;
+        await _publisher.PublishStatusChanged(bookingStatusChangedEvent);
 
         _logger.LogInformation("Бронирование успешно отменено: id={Id}, новый статус={Status}",
             booking.Id, booking.Status);
@@ -225,11 +221,16 @@ public class BookingService
             return;
         }
 
+        var 
+
         _logger.LogInformation("Найдено бронирование: id={Id}, статус={Status}. Откатываем отмену...",
             booking.Id, booking.Status);
 
         booking.RollbackCancellation();
         await _repository.SaveAsync(booking);
+
+        command.NewStatus = booking.Status;
+        await _publisher.PublishStatusChanged(command);
 
         _logger.LogInformation("Откат отмены бронирования успешно завершен: id={Id}, новый статус={Status}",
             booking.Id, booking.Status);
@@ -240,7 +241,7 @@ public class BookingService
     /// </summary>
     /// <param name="booking"></param>
     /// <returns></returns>
-    private async Task<bool> ConfirmWithConcurrencyRetryAsync(Booking booking)
+    private async Task<BookingStatus> ConfirmWithConcurrencyRetryAsync(Booking booking)
     {
         bool saveFailed = false;
         int tryCount = 0;
@@ -265,7 +266,7 @@ public class BookingService
                 if (booking.Status == BookingStatus.CancellationPending)
                 {
                     _logger.LogWarning("Бронирование с id={BookingId} уже было отменено, невозможно подтвердить", booking.Id);
-                    return false;
+                    return booking.Status;
                 }
 
                 booking.Confirm();
@@ -273,7 +274,7 @@ public class BookingService
 
         } while (saveFailed);
 
-        return true;
+        return booking.Status;
     }
 
     // TODO: Task 02 — реализовать агрегирующий запрос статистики бронирований
