@@ -5,13 +5,13 @@ namespace BookingService.Helpers
 {
     public static class StatusChangedEventHelper
     {
-        public static BookingStatusChangedEvent CreateEvent(long bookingId, BookingStatus newStatus, BookingStatus oldStatus, DateTimeOffset changedAt)
+        public static BookingStatusChangedEvent CreateEvent(long bookingId, BookingStatus oldStatus, BookingStatus newStatus, DateTimeOffset changedAt)
         {
             return new BookingStatusChangedEvent
             {
                 BookingId = bookingId,
-                NewStatus = newStatus,
                 OldStatus = oldStatus,
+                NewStatus = newStatus,
                 ChangedAt = changedAt
             };
         }
