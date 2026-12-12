@@ -227,6 +227,12 @@ public class BookingService
         _logger.LogInformation("Найдено бронирование: id={Id}, статус={Status}. Откатываем отмену...",
             booking.Id, booking.Status);
 
+        if (booking.Status != BookingStatus.CancellationPending)
+        {
+            _logger.LogWarning("Бронирование: id={Id} уже не в CancellationPending (запоздавшее сообщение)", booking.Id);
+            return;
+        }
+
         booking.RollbackCancellation();
         await _repository.SaveAsync(booking);
 
