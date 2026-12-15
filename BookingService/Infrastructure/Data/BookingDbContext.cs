@@ -8,8 +8,14 @@ public class BookingDbContext : DbContext
     public DbSet<Booking> Bookings => Set<Booking>();
     public DbSet<BookingStatusHistory> BookingStatusHistories => Set<BookingStatusHistory>();
     public DbSet<ProcessedEvent> ProcessedEvents => Set<ProcessedEvent>();
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
-    public BookingDbContext(DbContextOptions<BookingDbContext> options) : base(options) { }
+    public BookingDbContext() { }
+
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+    {
+        optionsBuilder.UseNpgsql("Host=localhost;Port=5433;Database=booking_service;Username=booking_admin;Password=admin_booking");
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -126,6 +132,33 @@ public class BookingDbContext : DbContext
                 .HasColumnName("processed_at")
                 .HasColumnType("timestamp with time zone")
                 .IsRequired();
+        });
+
+        modelBuilder.Entity<OutboxMessage>(entity =>
+        {
+            entity.ToTable("outbox_messages");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id)
+                .UseIdentityByDefaultColumn()
+                .HasColumnName("id")
+                .HasColumnType("bigint");
+            entity.Property(e => e.MessageType)
+                .HasColumnName("message_type")
+                .IsRequired();
+            entity.Property(e => e.Payload)
+                .HasColumnName("payload")
+                .HasColumnType("jsonb")
+                .IsRequired();
+            entity.Property(e => e.CreatedAt)
+                .HasColumnName("created_at")
+                .HasColumnType("timestamp with time zone")
+                .IsRequired();
+            entity.Property(e => e.ProcessedAt)
+                .HasColumnName("processed_at")
+                .HasColumnType("timestamp with time zone");
+            entity.HasIndex(b => b.ProcessedAt, "idx_processed_at_null")
+                .HasDatabaseName("idx_processed_at_null")
+                .HasFilter("processed_at is null");
         });
     }
 

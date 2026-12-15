@@ -35,8 +35,7 @@ builder.Services.AddSwaggerGen(c =>
 });
 
 // ---- Database ----
-builder.Services.AddDbContext<BookingDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+builder.Services.AddDbContext<BookingDbContext>();
 
 builder.Services.AddScoped<BookingRepository>();
 builder.Services.AddScoped<ProcessedEventRepository>();
@@ -72,6 +71,7 @@ builder.Services.AddRebusHandler<BookingEventsHandler>();
 builder.Services.AddRebusHandler<CancelBookingErrorsHandler>();
 
 builder.Services.AddHostedService<StuckCancellationsJob>();
+builder.Services.AddHostedService<OutboxProcessorJob>();
 
 // ---- App ----
 var app = builder.Build();
