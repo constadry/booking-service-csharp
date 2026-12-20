@@ -1,6 +1,7 @@
 ﻿using BookingService.Configuration;
 using BookingService.Infrastructure.Data;
 using BookingService.Infrastructure.Messaging;
+using System.Text.Json;
 
 namespace BookingService.BackgroundJobs;
 public class StuckCancellationsJob : BackgroundService
@@ -29,7 +30,7 @@ public class StuckCancellationsJob : BackgroundService
             {
                 using var scope = _scopeFactory.CreateScope();
                 var repository = scope.ServiceProvider.GetRequiredService<BookingRepository>();
-                var bookingEventPublisher = scope.ServiceProvider.GetRequiredService<BookingEventPublisher>();
+                var outboxRepository = scope.ServiceProvider.GetRequiredService<OutboxMessageRepository>();
 
                 var cutoff = _dateTimeProvider.UtcNow() - TimeSpan.FromMinutes(CANCELLATION_TIMEOUT_MINUTES);
                 var pendingBookings = await repository.FindStuckCancellationsAsync(cutoff);
@@ -57,7 +58,7 @@ public class StuckCancellationsJob : BackgroundService
                                 EventId = Guid.NewGuid()
                             };
 
-                            await bookingEventPublisher.PublishCancelBookingJob(command);
+                            await outboxRepository.CreateAndAddAsync(JsonSerializer.Serialize(command), typeof(Infrastructure.Messaging.Contracts.CancelBookingJobByRequestIdRequest).AssemblyQualifiedName!);
 
                             _logger.LogInformation("StuckCancellationsJob команда отмены EventId={Id} для бронирования Id={BookingId} успешно отправлена",
                                     command.EventId, booking.Id);

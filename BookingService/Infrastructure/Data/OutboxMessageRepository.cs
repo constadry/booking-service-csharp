@@ -21,8 +21,6 @@ namespace BookingService.Infrastructure.Data
             };
             _context.OutboxMessages.Add(outbox);
 
-            await _context.SaveChangesAsync();
-
             return outbox;
         }
     }

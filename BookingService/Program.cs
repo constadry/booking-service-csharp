@@ -42,6 +42,7 @@ builder.Services.AddDbContext<BookingDbContext>(options =>
 
 builder.Services.AddScoped<BookingRepository>();
 builder.Services.AddScoped<ProcessedEventRepository>();
+builder.Services.AddScoped<OutboxMessageRepository>();
 
 // ---- Business Services ----
 builder.Services.AddScoped<BookingService.Services.BookingService>();

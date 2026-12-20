@@ -26,7 +26,6 @@ namespace BookingService.BackgroundJobs
                 {
                     using var scope = _scopeFactory.CreateScope();
                     using var ctx = scope.ServiceProvider.GetRequiredService<BookingDbContext>();
-                    await using var tx = await ctx.Database.BeginTransactionAsync(stoppingToken);
 
                     var _bus = scope.ServiceProvider.GetRequiredService<IBus>();
 
@@ -35,13 +34,6 @@ namespace BookingService.BackgroundJobs
                         .OrderBy(x => x.CreatedAt)
                         .Take(100)
                         .ToListAsync(stoppingToken);
-
-                    if (rows.Count == 0)
-                    {
-                        await tx.CommitAsync(stoppingToken);
-                        await Task.Delay(TimeSpan.FromMilliseconds(200), stoppingToken);
-                        continue;
-                    }
 
                     foreach (var row in rows)
                     {
@@ -59,13 +51,13 @@ namespace BookingService.BackgroundJobs
                     }
 
                     await ctx.SaveChangesAsync(stoppingToken);
-                    await tx.CommitAsync(stoppingToken);
-                    await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
                 }
                 catch (Exception ex)
                 {
                     _log.LogError(ex, "outbox processing failed");
                 }
+
+                await new PeriodicTimer(TimeSpan.FromSeconds(5)).WaitForNextTickAsync(stoppingToken);
             }
         }
     }
