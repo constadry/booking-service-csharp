@@ -1,5 +1,6 @@
 ﻿using BookingService.Entities;
 using BookingService.Infrastructure.Data;
+using BookingService.Infrastructure.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Rebus.Bus;
 using System.Text.Json;
@@ -8,13 +9,13 @@ namespace BookingService.BackgroundJobs
 {
     public class OutboxProcessorJob : BackgroundService
     {
-        private readonly IDbContextFactory<BookingDbContext> _factory;
-        private readonly IBus _bus;
         private readonly ILogger<OutboxProcessorJob> _log;
+        private readonly IServiceScopeFactory _scopeFactory;
 
-        public OutboxProcessorJob(IDbContextFactory<BookingDbContext> factory, IBus bus, ILogger<OutboxProcessorJob> log)
+        public OutboxProcessorJob(IServiceScopeFactory scopeFactory, ILogger<OutboxProcessorJob> log)
         {
-            _factory = factory; _bus = bus; _log = log;
+            _log = log;
+            _scopeFactory = scopeFactory;
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -23,8 +24,11 @@ namespace BookingService.BackgroundJobs
             {
                 try
                 {
-                    using var ctx = await _factory.CreateDbContextAsync(stoppingToken);
+                    using var scope = _scopeFactory.CreateScope();
+                    using var ctx = scope.ServiceProvider.GetRequiredService<BookingDbContext>();
                     await using var tx = await ctx.Database.BeginTransactionAsync(stoppingToken);
+
+                    var _bus = scope.ServiceProvider.GetRequiredService<IBus>();
 
                     var rows = await ctx.OutboxMessages
                         .Where(x => x.ProcessedAt == null)
@@ -43,8 +47,9 @@ namespace BookingService.BackgroundJobs
                     {
                         try
                         {
-                            var payload = JsonSerializer.Deserialize<Booking>(row.Payload);
-                            await _bus.Send(payload);
+                            Type type = Type.GetType(row.MessageType)!;
+                            var payload = JsonSerializer.Deserialize(row.Payload, type!);
+                            await _bus.Publish(payload);
                             row.ProcessedAt = DateTimeOffset.UtcNow;
                         }
                         catch (Exception ex)
@@ -52,6 +57,10 @@ namespace BookingService.BackgroundJobs
                             _log.LogError(ex, "outbox send failed {Id}", row.Id);
                         }
                     }
+
+                    await ctx.SaveChangesAsync(stoppingToken);
+                    await tx.CommitAsync(stoppingToken);
+                    await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
                 }
                 catch (Exception ex)
                 {

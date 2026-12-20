@@ -35,7 +35,10 @@ builder.Services.AddSwaggerGen(c =>
 });
 
 // ---- Database ----
-builder.Services.AddDbContext<BookingDbContext>();
+builder.Services.AddDbContext<BookingDbContext>(options =>
+{
+    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection"));
+});
 
 builder.Services.AddScoped<BookingRepository>();
 builder.Services.AddScoped<ProcessedEventRepository>();
