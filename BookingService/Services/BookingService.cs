@@ -4,13 +4,12 @@ using BookingService.Entities;
 using BookingService.Exceptions;
 using BookingService.Helpers;
 using BookingService.Infrastructure.Data;
-using BookingService.Infrastructure.Messaging;
 using BookingService.Infrastructure.Messaging.Contracts;
 using BookingService.Infrastructure.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using System.Collections;
 using System.Text.Json;
-using static Microsoft.EntityFrameworkCore.DbLoggerCategory.Database;
 
 namespace BookingService.Services;
 
@@ -24,7 +23,7 @@ public class BookingService
     private readonly ICurrentDateTimeProvider _dateTimeProvider;
     private readonly ILogger<BookingService> _logger;
 
-    private readonly OutboxMessageRepository _outboxRepository;
+    private readonly EnqueueOutboxHelper _enqueueHelper;
 
     // [Task 09] Опциональная зависимость — существующие тесты создают сервис без неё
     private readonly INotificationService? _notificationService;
@@ -36,10 +35,9 @@ public class BookingService
 
     public BookingService(
         BookingRepository repository,
-        BookingEventPublisher publisher,
         ICurrentDateTimeProvider dateTimeProvider,
         ILogger<BookingService> logger,
-        OutboxMessageRepository outboxRepository,
+        EnqueueOutboxHelper enqueueHelper,
         INotificationService? notificationService = null,
         IMemoryCache? cache = null)
     {
@@ -48,7 +46,7 @@ public class BookingService
         _logger = logger;
         _notificationService = notificationService;
         _cache = cache;
-        _outboxRepository = outboxRepository;
+        _enqueueHelper = enqueueHelper;
     }
 
     // === КОМАНДЫ (Use Cases) ===
@@ -75,9 +73,7 @@ public class BookingService
             EndDate = booking.BookedTo
         };
 
-        //await _publisher.PublishCreateBookingJob(command);
-
-        await _outboxRepository.CreateAndAddAsync(JsonSerializer.Serialize(command), typeof(CreateBookingJobRequest).AssemblyQualifiedName!);
+        _enqueueHelper.Enqueue(command);
         await _repository.SaveAsync(booking);
 
         _logger.LogInformation("Создано бронирование с ID: {Id}, requestId: {RequestId}", booking.Id, requestId);
@@ -107,14 +103,13 @@ public class BookingService
                 RequestId = booking.CatalogRequestId.Value
             };
 
-            //await _publisher.PublishCancelBookingJob(command);
-            await _outboxRepository.CreateAndAddAsync(JsonSerializer.Serialize(command), typeof(CancelBookingJobByRequestIdRequest).AssemblyQualifiedName!);
+            _enqueueHelper.Enqueue(command);
         }
         await _repository.SaveAsync(booking);
 
         var statusChangedCommand = StatusChangedEventHelper.CreateEvent(booking.Id, oldStatus, booking.Status, _dateTimeProvider.UtcNow());
 
-        await _outboxRepository.CreateAndAddAsync(JsonSerializer.Serialize(statusChangedCommand), typeof(BookingStatusChangedEvent).AssemblyQualifiedName!);
+        _enqueueHelper.Enqueue(statusChangedCommand);
         await _repository.SaveAsync(booking);
 
         _logger.LogInformation("Инициирована отмена бронирования с ID: {Id}, новый статус: {Status}",
@@ -180,7 +175,7 @@ public class BookingService
         }
 
         var statusChangedEvent = StatusChangedEventHelper.CreateEvent(booking.Id, saveResultStatus, booking.Status, _dateTimeProvider.UtcNow());
-        await _outboxRepository.CreateAndAddAsync(JsonSerializer.Serialize(statusChangedEvent), typeof(BookingStatusChangedEvent).AssemblyQualifiedName!);
+        _enqueueHelper.Enqueue(statusChangedEvent);
         await _repository.SaveAsync(booking);
 
         _logger.LogInformation("Бронирование успешно подтверждено: id={Id}, новый статус={Status}",
@@ -212,7 +207,7 @@ public class BookingService
         await _repository.SaveAsync(booking);
 
         var statusChangedEvent = StatusChangedEventHelper.CreateEvent(booking.Id, oldStatus, booking.Status, _dateTimeProvider.UtcNow());
-        await _outboxRepository.CreateAndAddAsync(JsonSerializer.Serialize(statusChangedEvent), typeof(BookingStatusChangedEvent).AssemblyQualifiedName!);
+        _enqueueHelper.Enqueue(statusChangedEvent);
         await _repository.SaveAsync(booking);
 
         _logger.LogInformation("Бронирование успешно отменено: id={Id}, новый статус={Status}",
@@ -244,7 +239,7 @@ public class BookingService
         await _repository.SaveAsync(booking);
 
         var statusChangedEvent = StatusChangedEventHelper.CreateEvent(booking.Id, oldStatus, booking.Status, _dateTimeProvider.UtcNow());
-        await _outboxRepository.CreateAndAddAsync(JsonSerializer.Serialize(statusChangedEvent), typeof(BookingStatusChangedEvent).AssemblyQualifiedName!);
+        _enqueueHelper.Enqueue(statusChangedEvent);
         await _repository.SaveAsync(booking);
 
         _logger.LogInformation("Откат отмены бронирования успешно завершен: id={Id}, новый статус={Status}",

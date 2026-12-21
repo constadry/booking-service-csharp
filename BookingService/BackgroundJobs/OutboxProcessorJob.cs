@@ -20,14 +20,16 @@ namespace BookingService.BackgroundJobs
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
+            var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+            int errors = 0;
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
                 {
                     using var scope = _scopeFactory.CreateScope();
-                    using var ctx = scope.ServiceProvider.GetRequiredService<BookingDbContext>();
+                    var ctx = scope.ServiceProvider.GetRequiredService<BookingDbContext>();
 
-                    var _bus = scope.ServiceProvider.GetRequiredService<IBus>();
+                    var bus = scope.ServiceProvider.GetRequiredService<IBus>();
 
                     var rows = await ctx.OutboxMessages
                         .Where(x => x.ProcessedAt == null)
@@ -39,9 +41,21 @@ namespace BookingService.BackgroundJobs
                     {
                         try
                         {
-                            Type type = Type.GetType(row.MessageType)!;
+                            Type? type = Type.GetType(row.MessageType);
+                            if (type == null)
+                            {
+                                _log.LogError("outbox message type not found {Type}", row.MessageType);
+                                errors++;
+                                if (errors > 10)
+                                {
+                                    _log.LogError("too many errors, stopping outbox processing");
+                                    return;
+                                };
+                                continue;
+                            }
+
                             var payload = JsonSerializer.Deserialize(row.Payload, type!);
-                            await _bus.Publish(payload);
+                            await bus.Publish(payload);
                             row.ProcessedAt = DateTimeOffset.UtcNow;
                         }
                         catch (Exception ex)
@@ -57,7 +71,7 @@ namespace BookingService.BackgroundJobs
                     _log.LogError(ex, "outbox processing failed");
                 }
 
-                await new PeriodicTimer(TimeSpan.FromSeconds(5)).WaitForNextTickAsync(stoppingToken);
+                await timer.WaitForNextTickAsync(stoppingToken);
             }
         }
     }

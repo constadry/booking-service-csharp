@@ -11,7 +11,7 @@ namespace BookingService.Infrastructure.Data
             _context = context;
         }
 
-        public async Task<OutboxMessage> CreateAndAddAsync(string payload, string type)
+        public OutboxMessage CreateAndAdd(string payload, string type)
         {
             var outbox = new OutboxMessage
             {
