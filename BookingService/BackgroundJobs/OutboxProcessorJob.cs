@@ -20,12 +20,12 @@ namespace BookingService.BackgroundJobs
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
-            int errors = 0;
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
                 {
+
                     using var scope = _scopeFactory.CreateScope();
                     var ctx = scope.ServiceProvider.GetRequiredService<BookingDbContext>();
 
@@ -41,6 +41,8 @@ namespace BookingService.BackgroundJobs
                     {
                         try
                         {
+                            int errors = 0;
+
                             Type? type = Type.GetType(row.MessageType);
                             if (type == null)
                             {
@@ -49,7 +51,7 @@ namespace BookingService.BackgroundJobs
                                 if (errors > 10)
                                 {
                                     _log.LogError("too many errors, stopping outbox processing");
-                                    return;
+                                    continue;
                                 };
                                 continue;
                             }

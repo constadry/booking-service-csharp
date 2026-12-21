@@ -1,6 +1,7 @@
 using BookingService.BackgroundJobs;
 using BookingService.Configuration;
 using BookingService.Exceptions;
+using BookingService.Helpers;
 using BookingService.Infrastructure.Data;
 using BookingService.Infrastructure.Messaging;
 using BookingService.Infrastructure.Messaging.Contracts;
@@ -43,6 +44,7 @@ builder.Services.AddDbContext<BookingDbContext>(options =>
 builder.Services.AddScoped<BookingRepository>();
 builder.Services.AddScoped<ProcessedEventRepository>();
 builder.Services.AddScoped<OutboxMessageRepository>();
+builder.Services.AddScoped<EnqueueOutboxHelper>();
 
 // ---- Business Services ----
 builder.Services.AddScoped<BookingService.Services.BookingService>();
